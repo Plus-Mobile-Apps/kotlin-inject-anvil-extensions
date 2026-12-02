@@ -8,6 +8,7 @@ import com.tschuchort.compiletesting.JvmCompilationResult
 import com.tschuchort.compiletesting.KotlinCompilation
 import com.tschuchort.compiletesting.SourceFile
 import com.tschuchort.compiletesting.configureKsp
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.equals.shouldBeEqual
 import org.intellij.lang.annotations.Language
@@ -15,6 +16,8 @@ import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import org.jetbrains.kotlin.descriptors.runtime.structure.primitiveByWrapper
 import org.junit.jupiter.api.Test
 import software.amazon.lastmile.kotlin.inject.anvil.internal.Origin
+import kotlin.reflect.full.memberFunctions
+import kotlin.reflect.full.valueParameters
 
 
 class ContributesAssistedFactoryProcessorTest {
@@ -146,6 +149,40 @@ class ContributesAssistedFactoryProcessorTest {
         }
     }
 
+    @Test
+    fun `default factory override uses assisted factory interface parameter names`() {
+        compile(
+            """
+            package software.amazon.test
+    
+            import com.plusmobileapps.kotlin.inject.anvil.extensions.assistedfactory.runtime.ContributesAssistedFactory
+            import me.tatarka.inject.annotations.Inject
+            import me.tatarka.inject.annotations.Assisted
+
+            interface Base {
+                interface Factory {
+                    fun create(context: String, output: Int): Base
+                }
+            }
+
+            @Inject
+            @ContributesAssistedFactory(
+                scope = Unit::class,
+                assistedFactory = Base.Factory::class,
+            )
+            class Impl(
+                @Assisted componentContext: String,
+                @Assisted private val output: Int,
+            ) : Base
+            """,
+        ) {
+            val create = defaultFactory.kotlin.memberFunctions
+                .single { it.name == "create" }
+
+            create.valueParameters.map { it.name } shouldContainExactly listOf("context", "output")
+        }
+    }
+
 
     private val JvmCompilationResult.baseFactory: Class<*>
         get() = classLoader.loadClass("software.amazon.test.BaseFactory")
@@ -156,6 +193,11 @@ class ContributesAssistedFactoryProcessorTest {
     private val JvmCompilationResult.defaultBaseFactory: Class<*>
         get() = classLoader.loadClass(
             "amazon.lastmile.inject.SoftwareAmazonTestImpl${'$'}DefaultBaseFactory",
+        )
+
+    private val JvmCompilationResult.defaultFactory: Class<*>
+        get() = classLoader.loadClass(
+            "$LOOKUP_PACKAGE.SoftwareAmazonTestImpl${'$'}DefaultFactory",
         )
 
     private val JvmCompilationResult.impl: Class<*>
