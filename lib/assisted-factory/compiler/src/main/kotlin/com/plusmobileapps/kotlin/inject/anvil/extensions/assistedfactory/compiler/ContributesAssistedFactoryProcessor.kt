@@ -202,6 +202,7 @@ internal class ContributesAssistedFactoryProcessor(
                 boundAssistedFactory = function.assistedFactoryReturnType,
                 bindingMethodReturnType = function.bindingMethodReturnType,
                 assistedFactoryFunctionName = function.assistedFactoryFunctionName,
+                assistedFactoryParameters = function.assistedFactoryParameters,
                 constructorParameters = constructorParameters,
             ),
         )
@@ -225,16 +226,39 @@ internal class ContributesAssistedFactoryProcessor(
     )
 
     /**
-     * Create a default assisted factory concreate class that implements the assisted factory
+     * Create a default assisted factory concrete class that implements the assisted factory
      * interface provided in the @ContributesAssistedFactory annotation.
+     *
+     * Override parameter names come from the assisted factory interface so they match the
+     * supertype (avoids named-argument mismatch warnings when the injected class uses
+     * different names for `@Assisted` constructor parameters).
      */
     private fun createDefaultAssistedFactory(
         realAssistedFactory: LambdaTypeName,
         boundAssistedFactory: ClassName,
         bindingMethodReturnType: ClassName,
         assistedFactoryFunctionName: String,
+        assistedFactoryParameters: List<KSValueParameter>,
         constructorParameters: List<KSValueParameter>,
     ): TypeSpec {
+        val assistedConstructorParameters = constructorParameters
+            .filter { it.isAnnotationPresent(Assisted::class) }
+
+        check(assistedFactoryParameters.size == assistedConstructorParameters.size) {
+            "Assisted factory method parameters (${assistedFactoryParameters.size}) must match " +
+                "@Assisted constructor parameters (${assistedConstructorParameters.size})."
+        }
+
+        // Prefer factory interface names; keep constructor types for the realFactory call site.
+        val overrideParameters = assistedFactoryParameters.zip(assistedConstructorParameters) {
+                factoryParam,
+                constructorParam,
+            ->
+            val paramName = factoryParam.name!!.asString()
+            val paramType = constructorParam.type.resolve().toTypeName()
+            ParameterSpec.builder(paramName, paramType).build()
+        }
+
         return TypeSpec.classBuilder("Default${boundAssistedFactory.simpleName}")
             .addModifiers(KModifier.PRIVATE)
             .primaryConstructor(
@@ -257,28 +281,15 @@ internal class ContributesAssistedFactoryProcessor(
             .addFunction(
                 FunSpec.builder(assistedFactoryFunctionName)
                     .addModifiers(KModifier.OVERRIDE)
-                    .addParameters(
-                        constructorParameters
-                            .filter { it.isAnnotationPresent(Assisted::class) }
-                            .map { param ->
-                                val paramName = param.name!!.asString()
-                                val paramType = param.type.resolve().toTypeName()
-                                ParameterSpec.builder(paramName, paramType).build()
-                            },
-                    )
+                    .addParameters(overrideParameters)
                     .addStatement(
                         "return realFactory(${
-                            constructorParameters.filter {
-                                it.isAnnotationPresent(
-                                    Assisted::class,
-                                )
-                            }.joinToString { it.name!!.asString() }
+                            overrideParameters.joinToString { it.name }
                         })",
                     )
                     .returns(bindingMethodReturnType)
                     .build(),
-
-                )
+            )
             .build()
     }
 
@@ -415,15 +426,20 @@ internal class ContributesAssistedFactoryProcessor(
             }
         }
 
-        val assistedFactoryFunctionName: String by lazy {
+        private val assistedFactoryMethod: KSFunctionDeclaration by lazy {
             val classDeclaration = assistedFactory.declaration as? KSClassDeclaration
                 ?: throw IllegalArgumentException(
                     "Assisted factory type must be a class.",
                 )
-            classDeclaration.getAllFunctions()
-                .map(KSFunctionDeclaration::simpleName)
-                .map { it.asString() }
-                .first()
+            classDeclaration.getAssistedFactoryInterfaceFunctions().single()
+        }
+
+        val assistedFactoryFunctionName: String by lazy {
+            assistedFactoryMethod.simpleName.asString()
+        }
+
+        val assistedFactoryParameters: List<KSValueParameter> by lazy {
+            assistedFactoryMethod.parameters
         }
 
         private fun buildClassName(declaration: KSClassDeclaration): ClassName {
